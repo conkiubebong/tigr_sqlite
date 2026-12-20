@@ -533,7 +533,9 @@ class Statement:
         n: int = int(s_column_bytes(self.st, i32(i)))
         if p == 0:
             return ""
-        return text_of_bytes(_get_bytes(p, n))
+        # Keep the owned buffer in a local until the decoder finishes borrowing it.
+        data: list[u8] = _get_bytes(p, n)
+        return text_of_bytes(data)
 
     # Column i as bytes (the stored bytes of a BLOB, or of a TEXT).
     def get_blob(self, i: int) -> list[u8]:
