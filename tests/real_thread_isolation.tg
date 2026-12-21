@@ -1,0 +1,144 @@
+"""Native REAL isolation: THREADS|auto ROUNDS warm|cold (or lifetime).
+
+Each callback owns its connection/statements/values. Main owns join handles;
+only fixed raw argument records and atomics cross thread boundaries.
+"""
+import mem
+import sys
+import sqlite
+from sqlite._core import _RS
+from real_thread_platform import Thread, spawn, join, online_cpus, sqlite_memory_used
+
+
+def check_real(db: sqlite.Connection, bits: int) -> None:
+    values: list[sqlite.Value] = [sqlite.real_bits(bits)]
+    row: list[sqlite.Value] = db.query_row("SELECT ?1", values)
+    assert len(row) == 1 and row[0].kind == 2 and row[0].i == bits
+
+
+def edge_cases(db: sqlite.Connection) -> None:
+    for bits in [0, -9223372036854775807 - 1, 4607182418800017408, 4613937818241073152, -4610560118520545280, 4591870180066957722, 9094988921128908188]:
+        check_real(db, bits)
+    row: list[sqlite.Value] = db.query_row("SELECT ?1", [sqlite.real_bits(9221120237041090560)])
+    assert len(row) == 1 and row[0].kind == 5
+    statement: sqlite.Statement = db.prepare("SELECT 3, -7, 9007199254740993")
+    assert statement.step()
+    assert statement.get_real_bits(0) == 4613937818241073152
+    assert statement.get_real_bits(1) == -4603804719079489536
+    assert statement.get_real_bits(2) == 4845873199050653696
+    statement.finalize()
+
+
+@callback("C")
+def worker(record: int) -> int:
+    shared: int = mem.read_i64(record)
+    identity: int = mem.read_i64(record + 8)
+    rounds: int = mem.read_i64(record + 16)
+    capsule: int = mem.address_of(_RS)
+    assert capsule == mem.read_i64(shared + 24)
+    mem.atomic_add(shared, 1)
+    while mem.atomic_load(shared + 8) == 0:
+        pass
+    db: sqlite.Connection = sqlite.open_memory()
+    edge_cases(db)
+    digest: int = 0
+    errors: int = 0
+    for turn in range(rounds):
+        bits: int = 4607182418800017408 + identity * 1000000 + turn
+        row: list[sqlite.Value] = db.query_row("SELECT ?1", [sqlite.real_bits(bits)])
+        if len(row) != 1 or row[0].kind != 2 or row[0].i != bits:
+            print("REAL-MISMATCH worker=" + str(identity) + " turn=" + str(turn) + " expected=" + str(bits) + " actual=" + str(row[0].i))
+            errors += 1
+            break
+        digest += identity * 1000000 + turn
+    db.close()
+    assert mem.address_of(_RS) == capsule
+    if len(_RS) == 4:
+        assert mem.read_i64(capsule) == _RS[0]
+        assert mem.read_i64(capsule + 8) == _RS[1] and _RS[1] == 1
+        assert mem.read_i64(capsule + 16) == _RS[2] and (_RS[2] == 8 or _RS[2] == 20)
+        assert mem.read_i64(_RS[0]) == 4602678819172646912
+        mutex: int = mem.atomic_load(capsule + 24)
+        assert mutex != 0
+        mem.write_i64(record + 56, mutex)
+    mem.write_i64(record + 32, digest)
+    mem.write_i64(record + 40, errors)
+    return 0
+
+
+def threads(count: int, rounds: int, warm: bool) -> int:
+    started: int = sqlite.monotonic_us()
+    capsule: int = mem.address_of(_RS)
+    if warm:
+        initial: sqlite.Connection = sqlite.open_memory()
+        initial.close()
+    shared: int = mem.alloc(32)
+    mem.atomic_store(shared, 0)
+    mem.atomic_store(shared + 8, 0)
+    mem.write_i64(shared + 24, capsule)
+    records: int = mem.alloc(count * 64)
+    handles: list[Thread] = []
+    for index in range(count):
+        record: int = records + index * 64
+        mem.write_i64(record, shared)
+        mem.write_i64(record + 8, index)
+        mem.write_i64(record + 16, rounds)
+        handles.append(spawn(callback_address(worker), record))
+    while mem.atomic_load(shared) < count:
+        pass
+    mem.atomic_store(shared + 8, 1)
+    for handle in handles:
+        assert join(handle)
+    errors: int = 0
+    for index in range(count):
+        record: int = records + index * 64
+        expected: int = rounds * index * 1000000 + rounds * (rounds - 1) // 2
+        if mem.read_i64(record + 32) != expected:
+            errors += 1
+        errors += mem.read_i64(record + 40)
+        if len(_RS) == 4:
+            assert mem.read_i64(record + 56) == mem.atomic_load(capsule + 24)
+    mem.free(records)
+    mem.free(shared)
+    print("REAL-THREAD-END threads=" + str(count) + " rounds=" + str(rounds) + " warm=" + str(warm) + " errors=" + str(errors) + " elapsed_us=" + str(sqlite.monotonic_us() - started))
+    return 0 if errors == 0 else 1
+
+
+def lifetime() -> int:
+    db: sqlite.Connection = sqlite.open_memory()
+    statement: sqlite.Statement = db.prepare("SELECT ?1")
+    count: int = 0
+    initial: int = 0
+    for target in [100, 1000, 10000]:
+        while count < target:
+            bits: int = 4607182418800017408 + count
+            statement.bind(1, sqlite.real_bits(bits))
+            assert statement.step() and statement.get_real_bits(0) == bits
+            statement.reset()
+            # SQLite's failed bind RC must not retain the private duplicate.
+            try:
+                statement.bind(2, sqlite.real_bits(bits))
+                assert False
+            except sqlite.SqliteError as error:
+                assert error.code == 25
+            count += 1
+        used: int = sqlite_memory_used()
+        if initial == 0:
+            initial = used
+        assert used <= initial + 4096
+        print("REAL-LIFETIME rounds=" + str(count) + " sqlite_bytes=" + str(used))
+    statement.finalize()
+    db.close()
+    print("REAL-LIFETIME-OK")
+    return 0
+
+
+def entry() -> int:
+    args: list[str] = sys.argv
+    if args[len(args)-1] == "lifetime":
+        return lifetime()
+    count: int = int(online_cpus()) if args[len(args)-3] == "auto" else int(args[len(args)-3])
+    return threads(count, int(args[len(args)-2]), args[len(args)-1] == "warm")
+
+
+sys.exit(entry())

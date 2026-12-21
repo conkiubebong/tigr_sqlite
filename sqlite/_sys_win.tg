@@ -420,3 +420,31 @@ def _x_value_free(v: int) -> None:
 def s_value_free(v: int) -> None:
     _x_value_free(v)
 
+@extern("C", dll="winsqlite3.dll", name="sqlite3_mutex_alloc")
+def _x_mutex_alloc(kind: i32) -> int:
+    pass
+
+def s_mutex_alloc(kind: i32) -> int:
+    return _x_mutex_alloc(kind)
+
+@extern("C", dll="winsqlite3.dll", name="sqlite3_mutex_free")
+def _x_mutex_free(mutex: int) -> None:
+    pass
+
+def s_mutex_free(mutex: int) -> None:
+    _x_mutex_free(mutex)
+
+@extern("C", dll="winsqlite3.dll", name="sqlite3_mutex_enter")
+def _x_mutex_enter(mutex: int) -> None:
+    pass
+
+def s_mutex_enter(mutex: int) -> None:
+    _x_mutex_enter(mutex)
+
+@extern("C", dll="winsqlite3.dll", name="sqlite3_mutex_leave")
+def _x_mutex_leave(mutex: int) -> None:
+    pass
+
+def s_mutex_leave(mutex: int) -> None:
+    _x_mutex_leave(mutex)
+

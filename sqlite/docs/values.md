@@ -29,6 +29,18 @@ A REAL is held as the bit pattern of its IEEE-754 double in an `int`, because th
 - A NaN bound as REAL becomes NULL.
 - `real_selftest()` checks that the loaded library stores values the way this mechanism expects. `open` runs it once; if it fails, binding or reading a REAL raises `SqliteError` (`SQLITE_MISUSE`).
 
+Native Windows x64 and Linux x64 threads may bind REAL values concurrently when
+each thread owns its connection and statements. Initialization validates an
+immutable template once under a dynamic SQLite mutex and publishes readiness
+atomically. Each bind duplicates the template, modifies only that private copy,
+and frees it after SQLite copies the bound value, including when binding fails.
+The template and initialization mutex live until process exit. This does not
+make managed Tigr connections, statements or values a cross-thread API.
+
+If allocating the initialization mutex or validating the layout fails, REAL
+operations are refused; INTEGER and TEXT remain available. Failure to allocate
+a per-bind duplicate reports `SQLITE_NOMEM`.
+
 ```tigr
 import sqlite
 

@@ -4,7 +4,7 @@
 # constants. A REAL is held as the bit pattern of its IEEE-754 double (`real_bits`); `real(f)` and
 # `get_real(i)` convert at the edge and are for programs that may use `float` (Windows).
 import mem
-from sqlite_sys import sys_now_us, s_backup_finish, s_backup_init, s_backup_pagecount, s_backup_step, s_bind_blob, s_bind_int64, s_bind_null, s_bind_parameter_count, s_bind_parameter_index, s_bind_parameter_name, s_bind_text, s_busy_timeout, s_changes, s_clear_bindings, s_close_v2, s_column_blob, s_column_bytes, s_column_count, s_column_int64, s_column_name, s_column_text, s_column_type, s_errcode, s_errmsg, s_errstr, s_extended_errcode, s_extended_result_codes, s_finalize, s_free, s_get_autocommit, s_interrupt, s_last_insert_rowid, s_libversion, s_libversion_number, s_open_v2, s_prepare_v2, s_reset, s_serialize, s_sourceid, s_step, s_stmt_readonly, s_total_changes, s_wal_checkpoint_v2, sys_alloc, sys_free, SYS_NAME, sys_strlen, s_value_dup, s_column_value, s_bind_value, s_exec
+from sqlite_sys import sys_now_us, s_backup_finish, s_backup_init, s_backup_pagecount, s_backup_step, s_bind_blob, s_bind_int64, s_bind_null, s_bind_parameter_count, s_bind_parameter_index, s_bind_parameter_name, s_bind_text, s_busy_timeout, s_changes, s_clear_bindings, s_close_v2, s_column_blob, s_column_bytes, s_column_count, s_column_int64, s_column_name, s_column_text, s_column_type, s_errcode, s_errmsg, s_errstr, s_extended_errcode, s_extended_result_codes, s_finalize, s_free, s_get_autocommit, s_interrupt, s_last_insert_rowid, s_libversion, s_libversion_number, s_open_v2, s_prepare_v2, s_reset, s_serialize, s_sourceid, s_step, s_stmt_readonly, s_total_changes, s_wal_checkpoint_v2, sys_alloc, sys_free, SYS_NAME, sys_strlen, s_value_dup, s_value_free, s_column_value, s_bind_value, s_exec, s_mutex_alloc, s_mutex_free, s_mutex_enter, s_mutex_leave
 from sqlite._bits import int_to_real_bits
 
 # result codes (sqlite3.h)
@@ -187,9 +187,28 @@ def _read_cstr(p: int) -> str:
 # struct in every SQLite 3.x): bind_value copies it, column_value exposes it. real_selftest()
 # checks that on the library that is loaded; open() refuses REAL traffic when it fails.
 
-# [0] a protected REAL value (sqlite3_value_dup of 0.5), 0 until needed; [1] self test: 0 not run,
-# 1 passed, 2 failed; [2] byte offset of the flags of a value (20 since SQLite 3.33, 8 before)
-_RS: list[int] = [0, 0, 0]
+# Fixed native int buffer: [0] immutable protected 0.5 template, [1] selftest
+# state (0 not run, 1 passed, 2 failed), [2] validated flag offset, [3] mutex.
+# Never resize/rebind this list: the public address_of intrinsic exposes its
+# stable 8-byte int elements, not a private managed header. State and mutex
+# slots use atomic access. The template and flag offset are written under the
+# mutex before publishing state=1, and read only after observing that state.
+_RS: list[int] = [0, 0, 0, 0]
+
+
+def _real_mutex() -> int:
+    slot: int = mem.address_of(_RS) + 3 * 8
+    mutex: int = mem.atomic_load(slot)
+    if mutex != 0:
+        return mutex
+    candidate: int = s_mutex_alloc(i32(1))  # SQLITE_MUTEX_RECURSIVE, dynamic
+    if candidate == 0:
+        return 0
+    previous: int = mem.atomic_cas(slot, 0, candidate)
+    if previous == 0:
+        return candidate
+    s_mutex_free(candidate)
+    return previous
 
 def _put_ascii(p: int, s: str) -> None:
     b: list[u8] = s.encode_utf8z()
@@ -198,90 +217,167 @@ def _put_ascii(p: int, s: str) -> None:
         mem.write_u8(p + i, int(b[i]))
         i += 1
 
-def _real_value() -> int:
-    if _RS[0] != 0:
-        return _RS[0]
+def _new_real_template() -> int:
     out: int = sys_alloc(16)
     path: int = _cstr(":memory:")
-    s_open_v2(path, out, i32(6), 0)
-    db: int = mem.read_i64(out)
     sql: int = _cstr("SELECT 0.5")
-    s_prepare_v2(db, sql, i32(-1), out, 0)
-    st: int = mem.read_i64(out)
-    s_step(st)
-    _RS[0] = s_value_dup(s_column_value(st, i32(0)))
-    s_finalize(st)
-    s_close_v2(db)
-    sys_free(sql)
-    sys_free(path)
-    sys_free(out)
-    return _RS[0]
+    db: int = 0
+    st: int = 0
+    try:
+        rc: int = int(s_open_v2(path, out, i32(6), 0))
+        db = mem.read_i64(out)
+        if rc != SQLITE_OK or db == 0:
+            return 0
+        mem.write_i64(out, 0)
+        rc = int(s_prepare_v2(db, sql, i32(-1), out, 0))
+        st = mem.read_i64(out)
+        if rc != SQLITE_OK or st == 0 or int(s_step(st)) != SQLITE_ROW:
+            return 0
+        return s_value_dup(s_column_value(st, i32(0)))
+    finally:
+        if st != 0:
+            s_finalize(st)
+        if db != 0:
+            s_close_v2(db)
+        sys_free(sql)
+        sys_free(path)
+        sys_free(out)
 
 # bind the double with bit pattern `bits` (the path of sqlite3_bind_double: NaN becomes NULL)
 def _bind_real(st: int, i: int, bits: int) -> int:
-    if _RS[1] == 2:
+    if not real_selftest():
         raise SqliteError("REAL values cannot be bound: the value layout of this SQLite build is not the one tigr_sqlite expects", 21, 21, "")
-    v: int = _real_value()
-    mem.write_i64(v, bits)
-    return int(s_bind_value(st, i32(i), v))
+    # bind_value copies the protected value. Each bind owns its mutable copy;
+    # the process-lifetime template is never changed after validation.
+    v: int = s_value_dup(_RS[0])
+    if v == 0:
+        return SQLITE_NOMEM
+    try:
+        mem.write_i64(v, bits)
+        return int(s_bind_value(st, i32(i), v))
+    finally:
+        s_value_free(v)
 
 # bit pattern of the REAL in column i of the current row (type FLOAT; an integral REAL that SQLite
 # keeps as an integer is converted)
 def _column_real(st: int, i: int) -> int:
-    if _RS[1] == 2:
+    if not real_selftest():
         raise SqliteError("REAL values cannot be read: the value layout of this SQLite build is not the one tigr_sqlite expects", 21, 21, "")
+    return _real_bits_at(st, i, _RS[2])
+
+
+def _real_bits_at(st: int, i: int, flag_offset: int) -> int:
     q: int = s_column_value(st, i32(i))
-    flags: int = mem.read_u16(q + _RS[2])
+    flags: int = mem.read_u16(q + flag_offset)
     if (flags & 8) != 0:
         return mem.read_i64(q)
     return int_to_real_bits(s_column_int64(st, i32(i)))
 
 # True when the REAL path works on the library that is loaded (see the REAL section above); runs once.
 def real_selftest() -> bool:
-    if _RS[1] != 0:
-        return _RS[1] == 1
-    _RS[1] = 1
-    bad: bool = False
+    state: int = mem.atomic_load(mem.address_of(_RS) + 8)
+    if state != 0:
+        return state == 1
+    mutex: int = _real_mutex()
+    if mutex == 0:
+        return False
+    s_mutex_enter(mutex)
+    try:
+        return _real_selftest_locked()
+    finally:
+        s_mutex_leave(mutex)
+
+
+def _real_selftest_locked() -> bool:
+    state_slot: int = mem.address_of(_RS) + 8
+    state: int = mem.atomic_load(state_slot)
+    if state != 0:
+        return state == 1
+    template: int = _new_real_template()
+    if template == 0:
+        mem.atomic_store(state_slot, 2)
+        return False
+    passed: bool = False
+    try:
+        flag_offset: int = _real_layout_offset(template)
+        if flag_offset == 0:
+            return False
+        _RS[0] = template
+        _RS[2] = flag_offset
+        # Publish success only after the template and layout are complete.
+        mem.atomic_store(state_slot, 1)
+        passed = True
+        return True
+    finally:
+        if not passed:
+            s_value_free(template)
+            mem.atomic_store(state_slot, 2)
+
+
+def _real_layout_offset(template: int) -> int:
+    """Check the existing REAL representation; zero means unusable or OOM."""
     out: int = sys_alloc(16)
     path: int = _cstr(":memory:")
-    s_open_v2(path, out, i32(6), 0)
-    db: int = mem.read_i64(out)
-    sql: int = _cstr("CREATE TABLE t(r REAL); INSERT INTO t VALUES (NULL); INSERT INTO t VALUES (3)")
-    s_exec(db, sql, 0, 0, 0)
-    sys_free(sql)
-    sql = _cstr("UPDATE t SET r = ? WHERE r IS NULL")
-    s_prepare_v2(db, sql, i32(-1), out, 0)
-    st: int = mem.read_i64(out)
-    s_bind_value(st, i32(1), _real_value())
-    mem.write_i64(_real_value(), 4591870180066957722)
-    s_bind_value(st, i32(1), _real_value())
-    s_step(st)
-    s_finalize(st)
-    sys_free(sql)
-    sql = _cstr("SELECT r FROM t ORDER BY rowid")
-    s_prepare_v2(db, sql, i32(-1), out, 0)
-    st = mem.read_i64(out)
-    s_step(st)
-    q: int = s_column_value(st, i32(0))
-    if (mem.read_u16(q + 20) & 8) != 0:
-        _RS[2] = 20
-    elif (mem.read_u16(q + 8) & 8) != 0:
-        _RS[2] = 8
-    else:
-        bad = True
-    if _column_real(st, 0) != 4591870180066957722:
-        bad = True
-    s_step(st)
-    if _column_real(st, 0) != 4613937818241073152:
-        bad = True
-    s_finalize(st)
-    s_close_v2(db)
-    sys_free(sql)
-    sys_free(path)
-    sys_free(out)
-    if bad:
-        _RS[1] = 2
-    return _RS[1] == 1
+    sql: int = 0
+    db: int = 0
+    st: int = 0
+    try:
+        rc: int = int(s_open_v2(path, out, i32(6), 0))
+        db = mem.read_i64(out)
+        if rc != SQLITE_OK or db == 0:
+            return 0
+        sql = _cstr("CREATE TABLE t(r REAL); INSERT INTO t VALUES (NULL); INSERT INTO t VALUES (3)")
+        if int(s_exec(db, sql, 0, 0, 0)) != SQLITE_OK:
+            return 0
+        sys_free(sql)
+        sql = _cstr("UPDATE t SET r = ? WHERE r IS NULL")
+        mem.write_i64(out, 0)
+        rc = int(s_prepare_v2(db, sql, i32(-1), out, 0))
+        st = mem.read_i64(out)
+        if rc != SQLITE_OK or st == 0:
+            return 0
+        value: int = s_value_dup(template)
+        if value == 0:
+            return 0
+        try:
+            mem.write_i64(value, 4591870180066957722)
+            rc = int(s_bind_value(st, i32(1), value))
+        finally:
+            s_value_free(value)
+        if rc != SQLITE_OK or int(s_step(st)) != SQLITE_DONE:
+            return 0
+        s_finalize(st)
+        st = 0
+        sys_free(sql)
+        sql = _cstr("SELECT r FROM t ORDER BY rowid")
+        mem.write_i64(out, 0)
+        rc = int(s_prepare_v2(db, sql, i32(-1), out, 0))
+        st = mem.read_i64(out)
+        if rc != SQLITE_OK or st == 0 or int(s_step(st)) != SQLITE_ROW:
+            return 0
+        q: int = s_column_value(st, i32(0))
+        if q == 0:
+            return 0
+        flag_offset: int = 0
+        if (mem.read_u16(q + 20) & 8) != 0:
+            flag_offset = 20
+        elif (mem.read_u16(q + 8) & 8) != 0:
+            flag_offset = 8
+        else:
+            return 0
+        if _real_bits_at(st, 0, flag_offset) != 4591870180066957722:
+            return 0
+        if int(s_step(st)) != SQLITE_ROW or _real_bits_at(st, 0, flag_offset) != 4613937818241073152:
+            return 0
+        return flag_offset
+    finally:
+        if st != 0:
+            s_finalize(st)
+        if db != 0:
+            s_close_v2(db)
+        sys_free(sql)
+        sys_free(path)
+        sys_free(out)
 
 # ---- Value ------------------------------------------------------------------------------
 

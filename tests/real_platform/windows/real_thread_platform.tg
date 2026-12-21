@@ -1,0 +1,12 @@
+from tigr_thread import Thread, spawn, join
+
+@extern("C", dll="kernel32.dll", name="GetActiveProcessorCount")
+def processor_count(group: u16) -> u32:
+    pass
+
+def online_cpus() -> int:
+    return int(processor_count(u16(65535)))
+
+@extern("C", dll="winsqlite3.dll", name="sqlite3_memory_used")
+def sqlite_memory_used() -> int:
+    pass

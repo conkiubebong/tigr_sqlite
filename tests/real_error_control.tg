@@ -1,0 +1,46 @@
+"""Native injected system-layer failures must refuse REAL, preserving INT/TEXT."""
+import sys
+import sqlite
+
+
+def main(kind: str) -> None:
+    ready: bool = sqlite.real_selftest()
+    if kind == "dup":
+        assert ready
+    else:
+        assert not ready
+    db: sqlite.Connection = sqlite.open_memory()
+    assert db.scalar_int("SELECT 123", [], 0) == 123
+    assert db.scalar_text("SELECT 'text-ok'", [], "") == "text-ok"
+    statement: sqlite.Statement = db.prepare("SELECT ?1")
+    refused: bool = False
+    try:
+        statement.bind(1, sqlite.real_bits(4591870180066957722))
+    except sqlite.SqliteError as error:
+        assert error.code == (7 if kind == "dup" else 21)
+        refused = True
+    finally:
+        statement.finalize()
+    assert refused
+    if kind != "dup":
+        statement = db.prepare("SELECT 0.5")
+        assert statement.step()
+        refused = False
+        try:
+            statement.get_real_bits(0)
+        except sqlite.SqliteError as error:
+            assert error.code == 21
+            refused = True
+        finally:
+            statement.finalize()
+        assert refused
+    db.close()
+    print("REAL-FAULT-REFUSED kind=" + kind + " INT-TEXT-OK")
+
+
+def entry() -> None:
+    args: list[str] = sys.argv
+    main(args[len(args)-1])
+
+
+entry()

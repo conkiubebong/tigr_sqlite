@@ -39,7 +39,9 @@ $fns = @(
   @('backup_step','i32','b: int, pages: i32'), @('backup_finish','i32','b: int'),
   @('backup_remaining','i32','b: int'), @('backup_pagecount','i32','b: int'),
   @('serialize','int','db: int, name: int, size: int, flags: u32'),
-  @('value_dup','int','v: int'), @('value_free','None','v: int')
+  @('value_dup','int','v: int'), @('value_free','None','v: int'),
+  @('mutex_alloc','int','kind: i32'), @('mutex_free','None','mutex: int'),
+  @('mutex_enter','None','mutex: int'), @('mutex_leave','None','mutex: int')
 )
 function Emit($path, $dll, $fnlist, $partFile, $label) {
   $sb = New-Object System.Text.StringBuilder

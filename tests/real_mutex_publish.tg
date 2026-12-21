@@ -1,0 +1,47 @@
+"""Cold mutex-publish churn with instrumented public system-layer wrappers."""
+import mem
+import sys
+import sqlite
+from sqlite._core import _RS
+from sqlite_sys import probe_set_threads, probe_mutex_count
+from real_thread_platform import Thread, spawn, join, online_cpus
+
+@callback("C")
+def worker(shared: int) -> int:
+    mem.atomic_add(shared, 1)
+    while mem.atomic_load(shared + 8) == 0:
+        pass
+    db: sqlite.Connection = sqlite.open_memory()
+    assert sqlite.real_selftest()
+    db.close()
+    return 0
+
+def main(count: int) -> None:
+    assert len(_RS) == 4 and _RS[1] == 0
+    pointer: int = mem.address_of(_RS)
+    probe_set_threads(count)
+    shared: int = mem.alloc(16)
+    mem.atomic_store(shared, 0)
+    mem.atomic_store(shared + 8, 0)
+    handles: list[Thread] = []
+    for index in range(count):
+        handles.append(spawn(callback_address(worker), shared))
+    while mem.atomic_load(shared) < count:
+        pass
+    mem.atomic_store(shared + 8, 1)
+    for handle in handles:
+        assert join(handle)
+    assert mem.address_of(_RS) == pointer
+    assert mem.atomic_load(pointer + 24) != 0
+    allocated: int = probe_mutex_count(0)
+    freed: int = probe_mutex_count(1)
+    assert allocated == count and freed == count - 1
+    mem.free(shared)
+    print("REAL-MUTEX-PUBLISH threads=" + str(count) + " allocated=" + str(allocated) + " freed=" + str(freed))
+
+def entry() -> None:
+    args: list[str] = sys.argv
+    last: str = args[len(args)-1]
+    main(int(online_cpus()) if last == "auto" else int(last))
+
+entry()

@@ -1,0 +1,9 @@
+from tigr_thread.linux import Thread, spawn, join
+
+@extern("C", dll="libc.so.6", name="get_nprocs")
+def online_cpus() -> i32:
+    pass
+
+@extern("C", dll="libsqlite3.so.0", name="sqlite3_memory_used")
+def sqlite_memory_used() -> int:
+    pass
