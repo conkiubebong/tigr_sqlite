@@ -1,27 +1,30 @@
-# Differential test: runs scenario.txt through tigr_sqlite (Windows native build), rusqlite and
+# Differential test: runs scenario.txt through native tigr_sqlite and compares recorded rusqlite and
 # modernc.org/sqlite, and compares the three result streams.
 #   -Regen     rebuild the Rust and Go runners and rewrite tests/diff/expected/{rusqlite,modernc}.out
 #   -Linux     also build the Tigr runner for linux-x64 and run it in WSL (distro Debian)
 # Without -Regen only the Tigr runner is built and run; it is compared with the committed golden
 # files, so the test needs neither cargo nor go. Exit status 0 when every comparison passes.
 param([switch]$Regen, [switch]$Linux, [string[]]$Scenarios = @('scenario', 'router_store'), [string]$Daomai = 'daomai')
-$ErrorActionPreference = 'Continue'
+$ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
 $root = Split-Path -Parent (Split-Path -Parent $here)
 $expected = Join-Path $here 'expected'
-$work = Join-Path $env:TEMP 'tigr_sqlite_diff'
+$work = Join-Path ([IO.Path]::GetTempPath()) ('tigr_sqlite_diff-' + [guid]::NewGuid().ToString('N'))
+$nativeLinux = $env:OS -ne 'Windows_NT'
 New-Item -ItemType Directory -Force $expected | Out-Null
 
 function New-WorkDir($name) {
   $w = Join-Path $work $name
-  if (Test-Path $w) { Remove-Item $w -Recurse -Force }
   New-Item -ItemType Directory $w | Out-Null
   [IO.File]::WriteAllText((Join-Path $w 'notadb.bin'), ("this is not a sqlite database file`n" * 10))
   return $w
 }
 function Run-In($dir, $exe, $argList, $outFile) {
   Push-Location $dir
-  try { & $exe @argList | Out-File -FilePath $outFile -Encoding utf8 } finally { Pop-Location }
+  try {
+    & $exe @argList | Out-File -FilePath $outFile -Encoding utf8
+    if ($LASTEXITCODE -ne 0) { throw "runner exited $LASTEXITCODE; see $outFile" }
+  } finally { Pop-Location }
 }
 function To-Wsl($p) { '/mnt/' + $p.Substring(0,1).ToLower() + $p.Substring(2).Replace('\','/') }
 # error messages: rusqlite adds the path to 'unable to open database file'; nothing else may differ
@@ -61,6 +64,7 @@ $rustExe = Join-Path $here 'rust\target\release\diff-rusqlite.exe'
 $tigrExe = Join-Path $work 'runner.exe'
 New-Item -ItemType Directory -Force $work | Out-Null
 if ($Regen) {
+  if ($nativeLinux) { throw 'Reference regeneration uses the documented Windows Rust/Go setup; ordinary native tests use committed goldens.' }
   $env:RUSTUP_HOME = 'e:\github\Tigr\work\rust\rustup'; $env:CARGO_HOME = 'e:\github\Tigr\work\rust\cargo'
   $env:PATH = "e:\github\Tigr\work\rust\cargo\bin;E:\github\stream_version_2_AI\.toolchain\mingw\bin;$env:PATH"
   Push-Location (Join-Path $here 'rust'); try { cargo build --release 2>$null | Out-Null } finally { Pop-Location }
@@ -72,14 +76,15 @@ if ($Regen) {
   }
 }
 
-& $Daomai build (Join-Path $here 'runner.tg') -o $tigrExe --path $root | Out-Null
-if ($LASTEXITCODE -ne 0) { throw 'build of runner.tg failed' }
-if ($Linux) {
+if (-not $nativeLinux) {
+  & $Daomai build (Join-Path $here 'runner.tg') -o $tigrExe --path $root | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'build of runner.tg failed' }
+}
+if ($Linux -or $nativeLinux) {
   $stage = Join-Path $work 'linux-stage'
-  if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
   New-Item -ItemType Directory $stage | Out-Null
   Copy-Item (Join-Path $here 'runner.tg') $stage
-  Copy-Item (Join-Path $root 'tests\linux\sqlite_sys.tg') $stage
+  Copy-Item (Join-Path $root 'tests/linux/sqlite_sys.tg') $stage
   & $Daomai build (Join-Path $stage 'runner.tg') -o (Join-Path $stage 'runner') --path $root --target linux-x64 | Out-Null
   if ($LASTEXITCODE -ne 0) { throw 'linux build of runner.tg failed' }
 }
@@ -87,22 +92,33 @@ if ($Linux) {
 foreach ($s in $Scenarios) {
   $scn = Join-Path $here "$s.txt"
   Write-Host "== scenario $s"
-  Run-In (New-WorkDir "tigr-win-$s") $tigrExe @($scn) (Join-Path $work "$s.tigr-windows.out")
-  $tigrWin = Lines (Join-Path $work "$s.tigr-windows.out")
   $rust = Lines (Join-Path $expected "$s.rusqlite.out")
   $go = Lines (Join-Path $expected "$s.modernc.out")
-  Compare-Streams "$s/windows" $rust $tigrWin 'rusqlite' 'tigr(windows)'
-  Compare-Streams "$s/windows" $go $tigrWin 'modernc' 'tigr(windows)' $true
+  if (-not $nativeLinux) {
+    Run-In (New-WorkDir "tigr-win-$s") $tigrExe @($scn) (Join-Path $work "$s.tigr-windows.out")
+    $tigrWin = Lines (Join-Path $work "$s.tigr-windows.out")
+    Compare-Streams "$s/windows" $rust $tigrWin 'rusqlite' 'tigr(windows)'
+    Compare-Streams "$s/windows" $go $tigrWin 'modernc' 'tigr(windows)' $true
+    Compare-Messages "$s/windows" $rust $tigrWin
+  }
   Compare-Streams "$s/reference" $rust $go 'rusqlite' 'modernc' $true
-  Compare-Messages "$s/windows" $rust $tigrWin
-  if ($Linux) {
+  if ($Linux -or $nativeLinux) {
     $w = New-WorkDir "tigr-linux-$s"
+    if ($nativeLinux) {
+      Run-In $w (Join-Path $stage 'runner') @($scn) (Join-Path $work "$s.tigr-linux.out")
+      $tigrLin = Lines (Join-Path $work "$s.tigr-linux.out")
+      Compare-Streams "$s/linux" $rust $tigrLin 'rusqlite' 'tigr(linux)'
+      Compare-Streams "$s/linux" $go $tigrLin 'modernc' 'tigr(linux)' $true
+      Compare-Messages "$s/linux" $rust $tigrLin
+      continue
+    }
     $wslStage = To-Wsl $stage; $wslWork = To-Wsl $w; $wslScn = To-Wsl $scn
     # run from a Linux-native temp dir (a real ext4 file system, not drvfs); the script is a file so
     # that wsl.exe does not expand its variables
-    $sh = "set -e`nd=`$(mktemp -d)`ncp '$wslStage/runner' `$d/runner`nchmod +x `$d/runner`ncp '$wslWork/notadb.bin' `$d/`ncd `$d`n./runner '$wslScn' > '$wslWork/out.txt'`nrm -rf `$d`n"
+    $sh = "set -e`nd=`$(mktemp -d)`ncp '$wslStage/runner' `$d/runner`nchmod +x `$d/runner`ncp '$wslWork/notadb.bin' `$d/`ncd `$d`n./runner '$wslScn' > '$wslWork/out.txt'`n"
     [IO.File]::WriteAllText((Join-Path $w 'run.sh'), $sh)
     wsl -d Debian -- sh "$wslWork/run.sh"
+    if ($LASTEXITCODE -ne 0) { throw "WSL runner failed; see $w/run.sh" }
     Copy-Item (Join-Path $w 'out.txt') (Join-Path $work "$s.tigr-linux.out") -Force
     $tigrLin = Lines (Join-Path $work "$s.tigr-linux.out")
     Compare-Streams "$s/linux" $rust $tigrLin 'rusqlite' 'tigr(linux)'
@@ -112,3 +128,4 @@ foreach ($s in $Scenarios) {
 }
 if ($fail -gt 0) { Write-Host "$fail comparison(s) failed"; exit 1 }
 Write-Host 'all comparisons passed'
+Write-Host "artifacts=$work"
