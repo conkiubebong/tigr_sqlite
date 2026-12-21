@@ -77,7 +77,7 @@ if ($Regen) {
 }
 
 if (-not $nativeLinux) {
-  & $Daomai build (Join-Path $here 'runner.tg') -o $tigrExe --path $root | Out-Null
+  & $Daomai build (Join-Path $here 'runner.tg') -o $tigrExe --path $root
   if ($LASTEXITCODE -ne 0) { throw 'build of runner.tg failed' }
 }
 if ($Linux -or $nativeLinux) {
@@ -85,7 +85,7 @@ if ($Linux -or $nativeLinux) {
   New-Item -ItemType Directory $stage | Out-Null
   Copy-Item (Join-Path $here 'runner.tg') $stage
   Copy-Item (Join-Path $root 'tests/linux/sqlite_sys.tg') $stage
-  & $Daomai build (Join-Path $stage 'runner.tg') -o (Join-Path $stage 'runner') --path $root --target linux-x64 | Out-Null
+  & $Daomai build (Join-Path $stage 'runner.tg') -o (Join-Path $stage 'runner') --path $root --target linux-x64
   if ($LASTEXITCODE -ne 0) { throw 'linux build of runner.tg failed' }
 }
 

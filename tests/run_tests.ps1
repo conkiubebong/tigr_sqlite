@@ -17,13 +17,15 @@ function To-Wsl($p) { '/mnt/' + $p.Substring(0, 1).ToLower() + $p.Substring(2).R
 # 1a. API test on the current host, with the documented Linux selector.
 $exe = Join-Path $work 'api.exe'
 $apiSource = Join-Path $PSScriptRoot 'test_api.tg'
+$targetArgs = @()
 if ($nativeLinux) {
   $hostStage = Join-Path $work 'host-stage'; New-Item -ItemType Directory $hostStage | Out-Null
   Copy-Item $apiSource $hostStage
   Copy-Item (Join-Path $PSScriptRoot 'linux/sqlite_sys.tg') $hostStage
   $apiSource = Join-Path $hostStage 'test_api.tg'
+  $targetArgs = @('--target', 'linux-x64')
 }
-& $Daomai build $apiSource -o $exe --path $root | Out-Null
+& $Daomai build $apiSource -o $exe --path $root @targetArgs
 if ($LASTEXITCODE -ne 0) { Write-Host 'FAIL build of test_api.tg'; exit 1 }
 $run = Join-Path $work 'run-win'; New-Item -ItemType Directory $run | Out-Null
 Push-Location $run; $o = & $exe; $rc = $LASTEXITCODE; Pop-Location
@@ -36,7 +38,7 @@ if ($Linux -and -not $nativeLinux) {
   $stage = Join-Path $work 'stage'; New-Item -ItemType Directory $stage | Out-Null
   Copy-Item (Join-Path $PSScriptRoot 'test_api.tg') $stage
   Copy-Item (Join-Path $PSScriptRoot 'linux\sqlite_sys.tg') $stage
-  & $Daomai build (Join-Path $stage 'test_api.tg') -o (Join-Path $stage 'api') --path $root --target linux-x64 | Out-Null
+  & $Daomai build (Join-Path $stage 'test_api.tg') -o (Join-Path $stage 'api') --path $root --target linux-x64
   if ($LASTEXITCODE -ne 0) { Write-Host 'FAIL linux build of test_api.tg'; exit 1 }
   $sh = "set -e`nd=`$(mktemp -d)`ncp '$(To-Wsl $stage)/api' `$d/api`nchmod +x `$d/api`ncd `$d`n./api > '$(To-Wsl $work)/linux.out'`n"
   [IO.File]::WriteAllText((Join-Path $work 'linux.sh'), $sh)
