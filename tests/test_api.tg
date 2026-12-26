@@ -125,7 +125,9 @@ def test_statement() -> None:
         check("empty sql raises", False)
     except sqlite.SqliteError as e:
         eq_int("empty sql code", e.code, 21)
+    check("query leaves the statement as the owner", q.live)
     q.finalize()
+    check("finalize releases a queried statement", not q.live)
     db.close()
 
 def test_values() -> None:

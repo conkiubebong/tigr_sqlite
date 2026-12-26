@@ -598,11 +598,11 @@ class Statement:
     # Reset, bind params (their count must match) and return a Rows cursor.
     def query(self, params: list[Value]) -> Rows:
         self.bind_all(params)
-        # Transfer the native statement handle to a fresh owner. Passing
-        # `self` directly makes the method receiver borrowed while Rows stores
-        # it, which is an invalid escaping move in the native checker.
+        # Rows borrows the native handle through its own wrapper (passing `self`
+        # would be an escaping move in the native checker). This statement stays
+        # the owner, so its finalize() still releases the handle.
         stmt: Statement = Statement(self.db, self.st, self.sql)
-        self.live = False
+        stmt.live = False
         return Rows(stmt)
 
     # Release the statement; safe to call twice.
