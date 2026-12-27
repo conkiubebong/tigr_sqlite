@@ -14,7 +14,7 @@
     "pragma",
     "embedded"
   ],
-  "latest": "v0.2.5",
+  "latest": "v0.2.6",
   "versions": {
     "v0.1.0": {
       "url": "https://github.com/conkiubebong/tigr-sqlite/releases/download/v0.1.0/tigr-sqlite-v0.1.0.zip",
@@ -53,6 +53,12 @@
     "v0.2.5": {
       "url": "https://github.com/conkiubebong/tigr_sqlite/releases/download/v0.2.5/tigr_sqlite-v0.2.5.zip",
       "sha256": "1a692d936edee789ac9195c89fef1de15b2f00244adc2dd9e017c49262a08838",
+      "date": "2026-12-27",
+      "dependencies": {}
+    },
+    "v0.2.6": {
+      "url": "https://github.com/conkiubebong/tigr_sqlite/releases/download/v0.2.6/tigr_sqlite-v0.2.6.zip",
+      "sha256": "a8d026a72639959f14b7245bb97cce7fb71b79897bb727502b723733cb75ae82",
       "date": "2026-12-27",
       "dependencies": {}
     }
