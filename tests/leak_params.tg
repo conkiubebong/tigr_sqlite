@@ -1,0 +1,21 @@
+"""Parameter lists written inline must be released: run with --mem-stats and compare live counts."""
+import sqlite
+
+
+def main() -> None:
+    data: list[u8] = [u8(1), u8(2), u8(3)]
+    db: sqlite.Connection = sqlite.open(":memory:")
+    db.execute_batch("CREATE TABLE t(a INTEGER, b TEXT, c BLOB)")
+    total: int = 0
+    for i in range(2000):
+        total += db.execute("INSERT INTO t VALUES(?1,?2,?3)", [sqlite.integer(i), sqlite.text("row"), sqlite.blob(data)])
+        total += len(db.scalar_text("SELECT b FROM t WHERE a=?1", [sqlite.integer(i)], ""))
+        total += db.scalar_int("SELECT count(*) FROM t WHERE a<0", [], 0)
+        total += db.execute("DELETE FROM t WHERE a=?1", [sqlite.integer(i)])
+    db.close()
+    if total != 2000 * 5:
+        raise ValueError("unexpected total " + str(total))
+    print("PASS")
+
+
+main()

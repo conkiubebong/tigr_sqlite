@@ -49,6 +49,16 @@ if ($Linux -and -not $nativeLinux) {
   if ($linuxExit -ne 0 -or $o -notcontains 'PASS') { $failed++ }
 }
 
+# 1c. Inline parameter lists must not leak. --mem-stats counts objects on Windows.
+if (-not $nativeLinux) {
+  $leak = Join-Path $work 'leak_params.exe'
+  & $Daomai build (Join-Path $PSScriptRoot 'leak_params.tg') -o $leak --path $root --mem-stats
+  if ($LASTEXITCODE -ne 0) { Write-Host 'FAIL build of leak_params.tg'; exit 1 }
+  $o = @(cmd /c "`"$leak`" 2>&1")
+  $o | ForEach-Object { Write-Host "  leak:    $_" }
+  if ($LASTEXITCODE -ne 0 -or -not ($o -match ' live=0 ')) { $failed++ }
+}
+
 # 2. differential scenarios
 $args2 = @{Daomai = $Daomai}
 if ($Linux -and -not $nativeLinux) { $args2.Linux = $true }

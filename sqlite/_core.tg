@@ -530,27 +530,42 @@ class Statement:
             raise _error_from(self.db, rc, self.sql)
 
     # Bind parameter index (from 1) to v. SQLite copies the data.
+    #
+    # bind and bind_all hand the helpers below only integers and newly built bytes,
+    # never v.text or v.blob themselves: DaoMai (through 0.2.51) does not release a
+    # temporary list argument such as `db.execute(sql, [integer(1)])` once the
+    # callee passes a managed field of an element on to another function.
     def bind(self, index: int, v: Value) -> None:
-        rc: int = 0
-        if v.kind == 1:
-            rc = int(s_bind_int64(self.st, i32(index), v.i))
-        elif v.kind == 2:
-            rc = _bind_real(self.st, index, v.i)
-        elif v.kind == 3:
-            b: list[u8] = v.text.encode_utf8z()
-            n: int = len(b) - 1
-            p: int = sys_alloc(len(b))
-            _put_bytes(p, b, n)
-            rc = int(s_bind_text(self.st, i32(index), p, i32(n), -1))
-            sys_free(p)
+        if v.kind == 3:
+            raw: list[u8] = v.text.encode_utf8z()
+            self._bind_bytes(index, raw, len(raw) - 1, True)
         elif v.kind == 4:
-            n2: int = len(v.blob)
-            p2: int = sys_alloc(n2 + 1)
-            _put_bytes(p2, v.blob, n2)
-            rc = int(s_bind_blob(self.st, i32(index), p2, i32(n2), -1))
-            sys_free(p2)
+            data: list[u8] = []
+            for byte in v.blob:
+                data.append(byte)
+            self._bind_bytes(index, data, len(data), False)
+        else:
+            self._bind_number(index, v.kind, v.i)
+
+    def _bind_number(self, index: int, kind: int, number: int) -> None:
+        rc: int = 0
+        if kind == 1:
+            rc = int(s_bind_int64(self.st, i32(index), number))
+        elif kind == 2:
+            rc = _bind_real(self.st, index, number)
         else:
             rc = int(s_bind_null(self.st, i32(index)))
+        self._check(rc)
+
+    def _bind_bytes(self, index: int, data: list[u8], size: int, is_text: bool) -> None:
+        p: int = sys_alloc(size + 1)
+        _put_bytes(p, data, size)
+        rc: int = 0
+        if is_text:
+            rc = int(s_bind_text(self.st, i32(index), p, i32(size), -1))
+        else:
+            rc = int(s_bind_blob(self.st, i32(index), p, i32(size), -1))
+        sys_free(p)
         self._check(rc)
 
     # Bind the parameter called name (with its prefix); raises SQLITE_RANGE when there is none.
@@ -565,11 +580,22 @@ class Statement:
         s_reset(self.st)
         s_clear_bindings(self.st)
         n: int = int(s_bind_parameter_count(self.st))
-        if len(params) != n:
-            raise SqliteError("parameter count mismatch: statement has " + str(n) + ", got " + str(len(params)), 25, 25, self.sql)
+        given: int = len(params)
+        if given != n:
+            raise SqliteError("parameter count mismatch: statement has " + str(n) + ", got " + str(given), 25, 25, self.sql)
         i: int = 0
         while i < n:
-            self.bind(i + 1, params[i])
+            kind: int = params[i].kind
+            if kind == 3:
+                raw: list[u8] = params[i].text.encode_utf8z()
+                self._bind_bytes(i + 1, raw, len(raw) - 1, True)
+            elif kind == 4:
+                data: list[u8] = []
+                for byte in params[i].blob:
+                    data.append(byte)
+                self._bind_bytes(i + 1, data, len(data), False)
+            else:
+                self._bind_number(i + 1, kind, params[i].i)
             i += 1
 
     # Reset the statement so it can run again (parameters stay bound).
